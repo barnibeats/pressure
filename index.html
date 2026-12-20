@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="uk">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<title>Давление</title>
+<title>Тиск</title>
 <style>
   :root{
     --bg:#f4f6f5; --card:#fff; --ink:#14201e; --muted:#6b7a77; --line:#e2e8e6;
@@ -54,44 +54,34 @@
   td.d{white-space:nowrap}
   .none{color:var(--high)} .sk{color:var(--skip)}
   .missing td.d{color:var(--high)}
-  .foot{display:flex;flex-wrap:wrap;gap:8px}
-  .foot button{flex:1;white-space:nowrap}
   .hint{color:var(--muted);font-size:13px;margin-top:10px}
 </style>
 </head>
 <body>
 <main>
-  <h1>🩺 Давление</h1>
+  <h1>🩺 Тиск</h1>
 
   <div class="datebar">
-    <button class="icon" id="prev" aria-label="Предыдущий день">‹</button>
+    <button class="icon" id="prev" aria-label="Попередній день">‹</button>
     <input type="date" id="date" required>
-    <button class="icon" id="next" aria-label="Следующий день">›</button>
+    <button class="icon" id="next" aria-label="Наступний день">›</button>
   </div>
 
   <div id="slots"></div>
 
-  <h2>Среднее</h2>
+  <h2>Середнє</h2>
   <div class="card stats" id="stats"></div>
 
-  <h2>История</h2>
+  <h2>Історія</h2>
   <div class="card"><table id="hist"></table>
-    <div class="hint">Красным отмечены дни без записи. Нажмите на строку — откроется этот день.</div>
+    <div class="hint">Червоним позначені дні без запису. Натисніть на рядок — відкриється цей день.</div>
   </div>
 
-  <h2>Данные</h2>
-  <div class="foot">
-    <button id="csv">Скачать CSV</button>
-    <button id="backup">Копия (JSON)</button>
-    <button id="restore">Восстановить</button>
-  </div>
-  <input type="file" id="file" accept="application/json" hidden>
-  <div class="hint">Данные хранятся только на этом устройстве, в браузере. Для переноса на другой телефон — «Копия» и «Восстановить».</div>
 </main>
 
 <script>
 const KEY = 'pressure.v1';
-const SLOTS = [['m', '🌅 Утро'], ['e', '🌙 Вечер']];
+const SLOTS = [['m', '🌅 Ранок'], ['e', '🌙 Вечір']];
 const $ = id => document.getElementById(id);
 
 let data = JSON.parse(localStorage.getItem(KEY) || '{}');   // { "2026-12-20": { m: {s,d,p} | {skip:true}, e: ... } }
@@ -107,7 +97,7 @@ function today(){ return fmt(new Date()); }
 function addDays(s, n){ const [y,m,d] = s.split('-').map(Number); return fmt(new Date(y, m-1, d+n)); }
 function human(s){
   const [y,m,d] = s.split('-').map(Number);
-  return new Date(y, m-1, d).toLocaleDateString('ru-RU', {day:'numeric', month:'short', weekday:'short'});
+  return new Date(y, m-1, d).toLocaleDateString('uk-UA', {day:'numeric', month:'short', weekday:'short'});
 }
 function level(s, d){
   if (s >= 140 || d >= 90) return 'var(--high)';
@@ -121,7 +111,7 @@ function setRecord(date, slot, rec){
   save(); editing[slot] = false; errors = {}; render();
 }
 function removeRecord(date, slot){
-  if (!confirm('Удалить запись?')) return;
+  if (!confirm('Видалити запис?')) return;
   delete data[date][slot];
   if (!data[date].m && !data[date].e) delete data[date];
   save(); render();
@@ -130,10 +120,10 @@ function submit(slot){
   const s = +$(`s-${slot}`).value, d = +$(`d-${slot}`).value, pv = $(`p-${slot}`).value;
   const p = pv === '' ? null : +pv;
   let msg = '';
-  if (!s || !d) msg = 'Введите верхнее и нижнее давление';
-  else if (s < 60 || s > 260 || d < 30 || d > 160) msg = 'Проверьте значения — они выглядят неправдоподобно';
-  else if (s <= d) msg = 'Верхнее должно быть больше нижнего';
-  else if (p !== null && (p < 25 || p > 250)) msg = 'Проверьте пульс';
+  if (!s || !d) msg = 'Введіть верхній і нижній тиск';
+  else if (s < 60 || s > 260 || d < 30 || d > 160) msg = 'Перевірте значення — вони виглядають неправдоподібно';
+  else if (s <= d) msg = 'Верхній має бути більшим за нижній';
+  else if (p !== null && (p < 25 || p > 250)) msg = 'Перевірте пульс';
   if (msg){ errors[slot] = msg; $(`s-${slot}`).closest('.card').querySelector('.err').textContent = msg; return; }
   setRecord(current, slot, p === null ? {s, d} : {s, d, p});
 }
@@ -147,20 +137,20 @@ function slotCard(slot, title){
       ? `<span class="skipped">Пропущено</span>`
       : `<div class="val"><span class="dot" style="background:${level(rec.s, rec.d)}"></span>${rec.s}/${rec.d}${rec.p ? `<small>пульс ${rec.p}</small>` : ''}</div>`;
     body += `<div class="row-actions">
-      <button class="link" data-act="edit" data-slot="${slot}">Изменить</button>
-      <button class="link" data-act="del" data-slot="${slot}">Удалить</button></div>`;
+      <button class="link" data-act="edit" data-slot="${slot}">Змінити</button>
+      <button class="link" data-act="del" data-slot="${slot}">Видалити</button></div>`;
   } else {
     const v = rec && !rec.skip ? rec : {};
     body = `<div class="fields">
-        <label>Верхнее<input id="s-${slot}" type="number" inputmode="numeric" placeholder="120" value="${v.s ?? ''}"></label>
-        <label>Нижнее<input id="d-${slot}" type="number" inputmode="numeric" placeholder="80" value="${v.d ?? ''}"></label>
+        <label>Верхній<input id="s-${slot}" type="number" inputmode="numeric" placeholder="120" value="${v.s ?? ''}"></label>
+        <label>Нижній<input id="d-${slot}" type="number" inputmode="numeric" placeholder="80" value="${v.d ?? ''}"></label>
         <label>Пульс<input id="p-${slot}" type="number" inputmode="numeric" placeholder="—" value="${v.p ?? ''}"></label>
       </div>
       <div class="err">${errors[slot] || ''}</div>
       <div class="actions">
-        <button class="primary" data-act="save" data-slot="${slot}">Сохранить</button>
-        <button class="skip" data-act="skip" data-slot="${slot}">Пропустить</button>
-        ${editing[slot] ? `<button data-act="cancel" data-slot="${slot}">Отмена</button>` : ''}
+        <button class="primary" data-act="save" data-slot="${slot}">Зберегти</button>
+        <button class="skip" data-act="skip" data-slot="${slot}">Пропустити</button>
+        ${editing[slot] ? `<button data-act="cancel" data-slot="${slot}">Скасувати</button>` : ''}
       </div>`;
   }
   return `<div class="card"><div class="slot-head"><span>${title}</span><span style="color:var(--muted);font-weight:400">${human(current)}</span></div>${body}</div>`;
@@ -194,12 +184,12 @@ function render(){
   $('next').disabled = current >= today();
   $('slots').innerHTML = SLOTS.map(([k, t]) => slotCard(k, t)).join('');
 
-  $('stats').innerHTML = [['7 дней', avg(7)], ['30 дней', avg(30)], ['Утро (всё время)', avgSlot('m')], ['Вечер (всё время)', avgSlot('e')]]
+  $('stats').innerHTML = [['7 днів', avg(7)], ['30 днів', avg(30)], ['Ранок (весь час)', avgSlot('m')], ['Вечір (весь час)', avgSlot('e')]]
     .map(([t, n]) => `<div class="stat"><div class="t">${t}</div><div class="n">${n}</div></div>`).join('');
 
   const dates = Object.keys(data).sort();
-  let rows = '<tr><th>День</th><th>Утро</th><th>Вечер</th></tr>';
-  if (!dates.length) rows += '<tr><td colspan="3" style="color:var(--muted)">Пока записей нет</td></tr>';
+  let rows = '<tr><th>День</th><th>Ранок</th><th>Вечір</th></tr>';
+  if (!dates.length) rows += '<tr><td colspan="3" style="color:var(--muted)">Поки записів немає</td></tr>';
   else {
     const first = dates[0] < addDays(today(), -89) ? addDays(today(), -89) : dates[0];
     for (let d = today(); d >= first; d = addDays(d, -1)){
@@ -231,33 +221,6 @@ $('hist').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-date]'); if (!tr) return;
   go(tr.dataset.date); scrollTo({top: 0, behavior: 'smooth'});
 });
-
-function download(name, text, type){
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], {type}));
-  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-$('csv').onclick = () => {
-  let out = '\ufeffдата;время;верхнее;нижнее;пульс;статус\n';
-  for (const date of Object.keys(data).sort())
-    for (const [k, t] of [['m','утро'], ['e','вечер']]){
-      const r = data[date][k]; if (!r) continue;
-      out += r.skip ? `${date};${t};;;;пропущено\n` : `${date};${t};${r.s};${r.d};${r.p ?? ''};измерено\n`;
-    }
-  download(`davlenie-${today()}.csv`, out, 'text/csv');
-};
-$('backup').onclick = () => download(`davlenie-backup-${today()}.json`, JSON.stringify(data, null, 1), 'application/json');
-$('restore').onclick = () => $('file').click();
-$('file').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try {
-    const incoming = JSON.parse(await f.text());
-    if (typeof incoming !== 'object' || Array.isArray(incoming)) throw 0;
-    if (!confirm('Объединить с текущими данными? Записи за одинаковые даты будут заменены данными из файла.')) return;
-    for (const [date, v] of Object.entries(incoming)) if (/^\d{4}-\d{2}-\d{2}$/.test(date)) data[date] = {...data[date], ...v};
-    save(); render();
-  } catch { alert('Не удалось прочитать файл'); }
-};
 
 render();
 </script>
