@@ -55,11 +55,20 @@
   .none{color:var(--high)} .sk{color:var(--skip)}
   .missing td.d{color:var(--high)}
   .hint{color:var(--muted);font-size:13px;margin-top:10px}
+  #sync{font-size:13px;color:var(--muted);margin:-8px 0 12px;cursor:pointer;background:none;border:0;padding:0;text-align:left}
+  #sync.err{color:var(--high)} #sync.ok{color:var(--ok)}
+  details.card summary{cursor:pointer;font-weight:600}
+  details.card label{display:block;font-size:13px;color:var(--muted);margin-top:12px}
+  details.card input{margin-top:4px}
+  details.card ol{padding-left:20px;font-size:14px;color:var(--muted);margin:10px 0 0}
+  details.card .actions{margin-top:14px}
+  .msg{font-size:14px;margin-top:10px;color:var(--high)}
 </style>
 </head>
 <body>
 <main>
   <h1>🩺 Тиск</h1>
+  <button id="sync" type="button"></button>
 
   <div class="datebar">
     <button class="icon" id="prev" aria-label="Попередній день">‹</button>
@@ -77,6 +86,10 @@
     <div class="hint">Червоним позначені дні без запису. Натисніть на рядок — відкриється цей день.</div>
   </div>
 
+  <details class="card" id="cfg">
+    <summary>☁️ Синхронізація з GitHub</summary>
+    <div id="cfgBody"></div>
+  </details>
 </main>
 
 <script>
@@ -90,6 +103,124 @@ let editing = {};                                           // slot -> true, к�
 let errors = {};
 
 const save = () => localStorage.setItem(KEY, JSON.stringify(data));
+
+/* ---------- синхронізація з GitHub ---------- */
+// Токен і назва репозиторію лежать лише в цьому браузері. Дані — у файлі data.json приватного репозиторію.
+let cfg = JSON.parse(localStorage.getItem('pressure.sync') || 'null');          // { token, repo }
+let pending = JSON.parse(localStorage.getItem('pressure.pending') || '[]');     // операції, ще не відправлені на GitHub
+const savePending = () => localStorage.setItem('pressure.pending', JSON.stringify(pending));
+let syncState = cfg ? {k: 'idle'} : {k: 'local'};
+let syncing = null, syncAgain = false;
+
+const utf8decode = b64 => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
+const utf8encode = str => { let x = ''; new TextEncoder().encode(str).forEach(c => x += String.fromCharCode(c)); return btoa(x); };
+
+function gh(method, body){
+  return fetch(`https://api.github.com/repos/${cfg.repo}/contents/data.json`, {
+    method, cache: 'no-store', body: body && JSON.stringify(body),
+    headers: {Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28', ...(body ? {'Content-Type': 'application/json'} : {})}
+  });
+}
+
+async function syncOnce(){
+  for (let attempt = 0; attempt < 3; attempt++){
+    const r = await gh('GET');
+    if (r.status === 401 || r.status === 403) throw new Error('Токен не підходить або немає доступу до репозиторію');
+    if (r.status === 404) throw new Error('Репозиторій або файл data.json не знайдено');
+    if (!r.ok) throw new Error('Помилка GitHub: ' + r.status);
+    const j = await r.json();
+    let remote;
+    try { remote = JSON.parse(utf8decode(j.content) || '{}'); } catch { throw new Error('Файл data.json пошкоджено'); }
+    const batch = pending.slice();
+    for (const op of batch) applyTo(remote, op);
+    if (batch.length){
+      const w = await gh('PUT', {message: 'Оновлення записів', content: utf8encode(JSON.stringify(remote, null, 1) + '\n'), sha: j.sha});
+      if (w.status === 409) continue;                       // файл встигли змінити з іншого пристрою — пробуємо ще раз
+      if (!w.ok) throw new Error('Не вдалося зберегти: ' + w.status);
+    }
+    pending = pending.slice(batch.length); savePending();
+    for (const op of pending) applyTo(remote, op);          // операції, додані під час запиту
+    const changed = JSON.stringify(remote) !== JSON.stringify(data);
+    data = remote; save();
+    if (changed) render(true);
+    return;
+  }
+  throw new Error('Не вдалося синхронізувати — спробуйте ще раз');
+}
+
+function sync(){
+  if (!cfg) return Promise.resolve();
+  if (syncing){ syncAgain = true; return syncing; }
+  syncing = (async () => {
+    setSync({k: 'busy'});
+    try {
+      do { syncAgain = false; await syncOnce(); } while (syncAgain);
+      setSync({k: 'ok'});
+    } catch (e) {
+      setSync({k: 'err', msg: e instanceof TypeError ? 'Немає зв\u2019язку з GitHub' : e.message});
+    } finally { syncing = null; }
+  })();
+  return syncing;
+}
+
+function setSync(st){
+  syncState = st;
+  const el = $('sync');
+  el.className = st.k === 'err' ? 'err' : st.k === 'ok' ? 'ok' : '';
+  el.textContent = {
+    local: 'Лише на цьому пристрої — натисніть, щоб підключити GitHub',
+    idle: '☁️ GitHub підключено',
+    busy: '⏳ Синхронізація…',
+    ok: '☁️ Збережено на GitHub',
+    err: `⚠️ ${st.msg || 'Помилка'}${pending.length ? ` (не відправлено: ${pending.length})` : ''} — натисніть, щоб повторити`
+  }[st.k];
+}
+
+function renderCfg(msg){
+  $('cfgBody').innerHTML = cfg
+    ? `<div class="hint">Підключено до <b>${cfg.repo}</b>. Записи зберігаються у приватному репозиторії й підтягуються на будь-якому пристрої, де введено токен.</div>
+       <div class="actions"><button id="disc">Відключити на цьому пристрої</button></div>`
+    : `<label>Репозиторій (власник/назва)<input id="cfgRepo" value="barnibeats/pressure-data" autocomplete="off" autocapitalize="off"></label>
+       <label>Токен доступу<input id="cfgToken" type="password" placeholder="github_pat_…" autocomplete="off"></label>
+       <ol>
+         <li>Відкрийте github.com/settings/personal-access-tokens/new</li>
+         <li>Repository access → Only select repositories → оберіть <b>pressure-data</b></li>
+         <li>Permissions → Repository permissions → <b>Contents: Read and write</b></li>
+         <li>Generate token, скопіюйте й вставте вище</li>
+       </ol>
+       <div class="actions"><button class="primary" id="conn">Підключити</button></div>`;
+  if (msg) $('cfgBody').insertAdjacentHTML('beforeend', `<div class="msg">${msg}</div>`);
+}
+
+$('cfgBody').addEventListener('click', async e => {
+  if (e.target.id === 'disc'){
+    if (!confirm('Відключити? Записи на цьому пристрої залишаться, на GitHub теж.')) return;
+    if (pending.length && !confirm(`Є ${pending.length} невідправлених змін — вони не потраплять на GitHub. Продовжити?`)) return;
+    cfg = null; pending = []; localStorage.removeItem('pressure.sync'); savePending();
+    renderCfg(); setSync({k: 'local'});
+  }
+  if (e.target.id === 'conn'){
+    const repo = $('cfgRepo').value.trim(), token = $('cfgToken').value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token){ renderCfg('Введіть репозиторій і токен'); return; }
+    cfg = {token, repo};
+    // усе, що вже є на цьому пристрої, відправляємо на GitHub
+    pending = Object.entries(data).flatMap(([date, v]) => ['m','e'].filter(k => v[k]).map(k => ({t: 'set', date, slot: k, rec: v[k]})));
+    savePending();
+    e.target.disabled = true;
+    await sync();
+    if (syncState.k === 'ok'){
+      localStorage.setItem('pressure.sync', JSON.stringify(cfg));
+      renderCfg(); $('cfg').open = false;
+    } else {
+      const msg = syncState.msg;
+      cfg = null; pending = []; savePending();
+      renderCfg(msg); setSync({k: 'local'});
+    }
+  }
+});
+$('sync').onclick = () => cfg ? sync() : ($('cfg').open = true, $('cfg').scrollIntoView({behavior: 'smooth'}));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 
 function pad(n){ return String(n).padStart(2, '0'); }
 function fmt(dt){ return `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}`; }
@@ -106,15 +237,25 @@ function level(s, d){
 }
 
 /* ---------- запись ---------- */
+function applyTo(obj, op){
+  if (op.t === 'set') (obj[op.date] ||= {})[op.slot] = op.rec;
+  else if (obj[op.date]){
+    delete obj[op.date][op.slot];
+    if (!obj[op.date].m && !obj[op.date].e) delete obj[op.date];
+  }
+}
+function doOp(op){
+  applyTo(data, op); save();
+  if (cfg){ pending.push(op); savePending(); sync(); }
+}
 function setRecord(date, slot, rec){
-  (data[date] ||= {})[slot] = rec;
-  save(); editing[slot] = false; errors = {}; render();
+  doOp({t: 'set', date, slot, rec});
+  editing[slot] = false; errors = {}; render();
 }
 function removeRecord(date, slot){
   if (!confirm('Видалити запис?')) return;
-  delete data[date][slot];
-  if (!data[date].m && !data[date].e) delete data[date];
-  save(); render();
+  doOp({t: 'del', date, slot});
+  render();
 }
 function submit(slot){
   const s = +$(`s-${slot}`).value, d = +$(`d-${slot}`).value, pv = $(`p-${slot}`).value;
@@ -178,11 +319,12 @@ function cell(r){
   return `<span class="dot" style="background:${level(r.s, r.d)}"></span>${r.s}/${r.d}`;
 }
 
-function render(){
+function render(soft){
   $('date').value = current;
   $('date').max = today();
   $('next').disabled = current >= today();
-  $('slots').innerHTML = SLOTS.map(([k, t]) => slotCard(k, t)).join('');
+  const typing = soft && document.activeElement && $('slots').contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+  if (!typing) $('slots').innerHTML = SLOTS.map(([k, t]) => slotCard(k, t)).join('');
 
   $('stats').innerHTML = [['7 днів', avg(7)], ['30 днів', avg(30)], ['Ранок (весь час)', avgSlot('m')], ['Вечір (весь час)', avgSlot('e')]]
     .map(([t, n]) => `<div class="stat"><div class="t">${t}</div><div class="n">${n}</div></div>`).join('');
@@ -223,6 +365,9 @@ $('hist').addEventListener('click', e => {
 });
 
 render();
+renderCfg();
+setSync(syncState);
+sync();
 </script>
 </body>
 </html>
