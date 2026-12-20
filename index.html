@@ -58,6 +58,8 @@
   #sync{font-size:13px;color:var(--muted);margin:-8px 0 12px;cursor:pointer;background:none;border:0;padding:0;text-align:left}
   #sync.err{color:var(--high)} #sync.ok{color:var(--ok)}
   details.card summary{cursor:pointer;font-weight:600}
+  details.month{margin-bottom:8px;padding:12px 14px}
+  details.month table{margin-top:10px}
   details.card label{display:block;font-size:13px;color:var(--muted);margin-top:12px}
   details.card input{margin-top:4px}
   details.card ol{padding-left:20px;font-size:14px;color:var(--muted);margin:10px 0 0}
@@ -81,10 +83,13 @@
   <h2>Середнє</h2>
   <div class="card stats" id="stats"></div>
 
-  <h2>Історія</h2>
+  <h2>Останні 7 днів</h2>
   <div class="card"><table id="hist"></table>
     <div class="hint">Червоним позначені дні без запису. Натисніть на рядок — відкриється цей день.</div>
   </div>
+
+  <h2>Історія по місяцях</h2>
+  <div id="months"></div>
 
   <details class="card" id="cfg">
     <summary>☁️ Синхронізація з GitHub</summary>
@@ -329,18 +334,49 @@ function render(soft){
   $('stats').innerHTML = [['7 днів', avg(7)], ['30 днів', avg(30)], ['Ранок (весь час)', avgSlot('m')], ['Вечір (весь час)', avgSlot('e')]]
     .map(([t, n]) => `<div class="stat"><div class="t">${t}</div><div class="n">${n}</div></div>`).join('');
 
+  $('hist').innerHTML = histRows(addDays(today(), -6), today());
+  renderMonths();
+}
+
+// Рядки таблиці за період від `from` до `to` (новіші зверху). Дні до першого запису не показуємо.
+function histRows(from, to){
   const dates = Object.keys(data).sort();
   let rows = '<tr><th>День</th><th>Ранок</th><th>Вечір</th></tr>';
-  if (!dates.length) rows += '<tr><td colspan="3" style="color:var(--muted)">Поки записів немає</td></tr>';
-  else {
-    const first = dates[0] < addDays(today(), -89) ? addDays(today(), -89) : dates[0];
-    for (let d = today(); d >= first; d = addDays(d, -1)){
-      const v = data[d] || {};
-      rows += `<tr class="pick ${v.m && v.e ? '' : (!v.m && !v.e ? 'missing' : '')}" data-date="${d}">
-        <td class="d">${human(d)}</td><td>${cell(v.m)}</td><td>${cell(v.e)}</td></tr>`;
-    }
+  if (!dates.length) return rows + '<tr><td colspan="3" style="color:var(--muted)">Поки записів немає</td></tr>';
+  if (from < dates[0]) from = dates[0];
+  for (let d = to; d >= from; d = addDays(d, -1)){
+    const v = data[d] || {};
+    rows += `<tr class="pick ${!v.m && !v.e ? 'missing' : ''}" data-date="${d}">
+      <td class="d">${human(d)}</td><td>${cell(v.m)}</td><td>${cell(v.e)}</td></tr>`;
   }
-  $('hist').innerHTML = rows;
+  return rows;
+}
+
+const openMonths = new Set();
+function renderMonths(){
+  const dates = Object.keys(data).sort();
+  if (!dates.length){ $('months').innerHTML = '<div class="card hint" style="margin-top:0">Поки записів немає</div>'; return; }
+  const last = today().slice(0, 7);
+  const list = [];
+  for (let [y, m] = dates[0].slice(0, 7).split('-').map(Number); `${y}-${pad(m)}` <= last; m++){
+    if (m > 12){ m = 1; y++; }
+    list.push(`${y}-${pad(m)}`);
+  }
+  $('months').innerHTML = list.reverse().map(ym => {
+    const [y, m] = ym.split('-').map(Number);
+    const from = `${ym}-01`, to = ym === last ? today() : fmt(new Date(y, m, 0));
+    const r = [];
+    let skipped = 0;
+    for (const [date, v] of Object.entries(data)) if (date >= from && date <= to)
+      for (const k of ['m','e']) if (v[k]) v[k].skip ? skipped++ : r.push(v[k]);
+    const a = key => Math.round(r.reduce((t, x) => t + x[key], 0) / r.length);
+    let name = new Date(y, m - 1, 1).toLocaleDateString('uk-UA', {month: 'long', year: 'numeric'}).replace(/ р\.$/, '');
+    name = name[0].toUpperCase() + name.slice(1);
+    const info = r.length ? `середнє ${a('s')}/${a('d')} · замірів ${r.length}${skipped ? ` · пропусків ${skipped}` : ''}` : 'немає замірів';
+    return `<details class="card month" data-ym="${ym}"${openMonths.has(ym) ? ' open' : ''}>
+      <summary>${name}<div class="hint" style="margin:2px 0 0;font-weight:400">${info}</div></summary>
+      <table>${openMonths.has(ym) ? histRows(from, to) : ''}</table></details>`;
+  }).join('');
 }
 
 /* ---------- события ---------- */
@@ -359,10 +395,21 @@ function go(date){ current = date; editing = {}; errors = {}; render(); }
 $('date').addEventListener('change', e => { if (e.target.value) go(e.target.value > today() ? today() : e.target.value); else render(); });
 $('prev').onclick = () => go(addDays(current, -1));
 $('next').onclick = () => { if (current < today()) go(addDays(current, 1)); };
-$('hist').addEventListener('click', e => {
+function pickRow(e){
   const tr = e.target.closest('tr[data-date]'); if (!tr) return;
   go(tr.dataset.date); scrollTo({top: 0, behavior: 'smooth'});
-});
+}
+$('hist').addEventListener('click', pickRow);
+$('months').addEventListener('click', pickRow);
+// таблицю місяця будуємо при розкритті — так швидше і запам'ятовується, що було відкрито
+$('months').addEventListener('toggle', e => {
+  const d = e.target, ym = d.dataset.ym; if (!ym) return;
+  if (d.open){
+    openMonths.add(ym);
+    const [y, m] = ym.split('-').map(Number);
+    d.querySelector('table').innerHTML = histRows(`${ym}-01`, ym === today().slice(0, 7) ? today() : fmt(new Date(y, m, 0)));
+  } else openMonths.delete(ym);
+}, true);
 
 render();
 renderCfg();
