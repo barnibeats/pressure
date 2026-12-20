@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<title>Давление</title>
+<style>
+  :root{
+    --bg:#f4f6f5; --card:#fff; --ink:#14201e; --muted:#6b7a77; --line:#e2e8e6;
+    --accent:#0f766e; --accent-ink:#fff; --skip:#92400e; --skip-bg:#fef3c7;
+    --ok:#15803d; --warn:#b45309; --high:#b91c1c;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0e1514; --card:#18211f; --ink:#e8efed; --muted:#8fa09c; --line:#27332f;
+      --accent:#2dd4bf; --accent-ink:#052e2a; --skip:#fcd34d; --skip-bg:#3a2f0b;
+      --ok:#4ade80; --warn:#fbbf24; --high:#f87171; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:max(16px,env(safe-area-inset-top)) 16px max(32px,env(safe-area-inset-bottom))}
+  main{max-width:520px;margin:0 auto}
+  h1{font-size:22px;margin:4px 0 14px}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:26px 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  .datebar{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+  .datebar input{flex:1;min-width:0}
+  button,input{font:inherit;color:inherit}
+  input{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+  input:focus{outline:2px solid var(--accent);outline-offset:0}
+  button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 14px;cursor:pointer}
+  button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+  button.skip{background:var(--skip-bg);color:var(--skip);border-color:transparent}
+  button.icon{padding:10px 12px;flex:none}
+  button.link{border:0;background:none;color:var(--muted);padding:4px 8px;text-decoration:underline}
+  .slot-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-weight:600}
+  .fields{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .fields label{font-size:12px;color:var(--muted);display:block}
+  .fields input{margin-top:4px;font-size:20px;text-align:center;padding:10px 4px}
+  .actions{display:flex;gap:8px;margin-top:12px}
+  .actions .primary{flex:1}
+  .err{color:var(--high);font-size:14px;margin-top:8px;min-height:0}
+  .val{font-size:30px;font-weight:700;letter-spacing:-.01em}
+  .val small{font-size:14px;font-weight:500;color:var(--muted);margin-left:8px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:middle}
+  .skipped{color:var(--skip);background:var(--skip-bg);border-radius:8px;padding:6px 10px;display:inline-block}
+  .row-actions{margin-top:8px}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat .t{font-size:12px;color:var(--muted)} .stat .n{font-size:20px;font-weight:700}
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  th{font-size:12px;color:var(--muted);text-align:left;font-weight:500;padding:0 6px 6px}
+  td{padding:9px 6px;border-top:1px solid var(--line);vertical-align:middle}
+  tr.pick{cursor:pointer}
+  td.d{white-space:nowrap}
+  .none{color:var(--high)} .sk{color:var(--skip)}
+  .missing td.d{color:var(--high)}
+  .foot{display:flex;flex-wrap:wrap;gap:8px}
+  .foot button{flex:1;white-space:nowrap}
+  .hint{color:var(--muted);font-size:13px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>🩺 Давление</h1>
+
+  <div class="datebar">
+    <button class="icon" id="prev" aria-label="Предыдущий день">‹</button>
+    <input type="date" id="date" required>
+    <button class="icon" id="next" aria-label="Следующий день">›</button>
+  </div>
+
+  <div id="slots"></div>
+
+  <h2>Среднее</h2>
+  <div class="card stats" id="stats"></div>
+
+  <h2>История</h2>
+  <div class="card"><table id="hist"></table>
+    <div class="hint">Красным отмечены дни без записи. Нажмите на строку — откроется этот день.</div>
+  </div>
+
+  <h2>Данные</h2>
+  <div class="foot">
+    <button id="csv">Скачать CSV</button>
+    <button id="backup">Копия (JSON)</button>
+    <button id="restore">Восстановить</button>
+  </div>
+  <input type="file" id="file" accept="application/json" hidden>
+  <div class="hint">Данные хранятся только на этом устройстве, в браузере. Для переноса на другой телефон — «Копия» и «Восстановить».</div>
+</main>
+
+<script>
+const KEY = 'pressure.v1';
+const SLOTS = [['m', '🌅 Утро'], ['e', '🌙 Вечер']];
+const $ = id => document.getElementById(id);
+
+let data = JSON.parse(localStorage.getItem(KEY) || '{}');   // { "2026-12-20": { m: {s,d,p} | {skip:true}, e: ... } }
+let current = today();
+let editing = {};                                           // slot -> true, когда правим уже сохранённую запись
+let errors = {};
+
+const save = () => localStorage.setItem(KEY, JSON.stringify(data));
+
+function pad(n){ return String(n).padStart(2, '0'); }
+function fmt(dt){ return `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}`; }
+function today(){ return fmt(new Date()); }
+function addDays(s, n){ const [y,m,d] = s.split('-').map(Number); return fmt(new Date(y, m-1, d+n)); }
+function human(s){
+  const [y,m,d] = s.split('-').map(Number);
+  return new Date(y, m-1, d).toLocaleDateString('ru-RU', {day:'numeric', month:'short', weekday:'short'});
+}
+function level(s, d){
+  if (s >= 140 || d >= 90) return 'var(--high)';
+  if (s >= 130 || d >= 80) return 'var(--warn)';
+  return 'var(--ok)';
+}
+
+/* ---------- запись ---------- */
+function setRecord(date, slot, rec){
+  (data[date] ||= {})[slot] = rec;
+  save(); editing[slot] = false; errors = {}; render();
+}
+function removeRecord(date, slot){
+  if (!confirm('Удалить запись?')) return;
+  delete data[date][slot];
+  if (!data[date].m && !data[date].e) delete data[date];
+  save(); render();
+}
+function submit(slot){
+  const s = +$(`s-${slot}`).value, d = +$(`d-${slot}`).value, pv = $(`p-${slot}`).value;
+  const p = pv === '' ? null : +pv;
+  let msg = '';
+  if (!s || !d) msg = 'Введите верхнее и нижнее давление';
+  else if (s < 60 || s > 260 || d < 30 || d > 160) msg = 'Проверьте значения — они выглядят неправдоподобно';
+  else if (s <= d) msg = 'Верхнее должно быть больше нижнего';
+  else if (p !== null && (p < 25 || p > 250)) msg = 'Проверьте пульс';
+  if (msg){ errors[slot] = msg; $(`s-${slot}`).closest('.card').querySelector('.err').textContent = msg; return; }
+  setRecord(current, slot, p === null ? {s, d} : {s, d, p});
+}
+
+/* ---------- отрисовка ---------- */
+function slotCard(slot, title){
+  const rec = data[current]?.[slot];
+  let body;
+  if (rec && !editing[slot]){
+    body = rec.skip
+      ? `<span class="skipped">Пропущено</span>`
+      : `<div class="val"><span class="dot" style="background:${level(rec.s, rec.d)}"></span>${rec.s}/${rec.d}${rec.p ? `<small>пульс ${rec.p}</small>` : ''}</div>`;
+    body += `<div class="row-actions">
+      <button class="link" data-act="edit" data-slot="${slot}">Изменить</button>
+      <button class="link" data-act="del" data-slot="${slot}">Удалить</button></div>`;
+  } else {
+    const v = rec && !rec.skip ? rec : {};
+    body = `<div class="fields">
+        <label>Верхнее<input id="s-${slot}" type="number" inputmode="numeric" placeholder="120" value="${v.s ?? ''}"></label>
+        <label>Нижнее<input id="d-${slot}" type="number" inputmode="numeric" placeholder="80" value="${v.d ?? ''}"></label>
+        <label>Пульс<input id="p-${slot}" type="number" inputmode="numeric" placeholder="—" value="${v.p ?? ''}"></label>
+      </div>
+      <div class="err">${errors[slot] || ''}</div>
+      <div class="actions">
+        <button class="primary" data-act="save" data-slot="${slot}">Сохранить</button>
+        <button class="skip" data-act="skip" data-slot="${slot}">Пропустить</button>
+        ${editing[slot] ? `<button data-act="cancel" data-slot="${slot}">Отмена</button>` : ''}
+      </div>`;
+  }
+  return `<div class="card"><div class="slot-head"><span>${title}</span><span style="color:var(--muted);font-weight:400">${human(current)}</span></div>${body}</div>`;
+}
+
+function avg(days){
+  const from = addDays(today(), -(days - 1));
+  const r = [];
+  for (const [date, v] of Object.entries(data)) if (date >= from)
+    for (const k of ['m','e']) if (v[k] && !v[k].skip) r.push(v[k]);
+  if (!r.length) return '—';
+  const m = key => Math.round(r.reduce((a, x) => a + x[key], 0) / r.length);
+  return `${m('s')}/${m('d')}`;
+}
+function avgSlot(slot){
+  const r = Object.values(data).map(v => v[slot]).filter(x => x && !x.skip);
+  if (!r.length) return '—';
+  const m = key => Math.round(r.reduce((a, x) => a + x[key], 0) / r.length);
+  return `${m('s')}/${m('d')}`;
+}
+
+function cell(r){
+  if (!r) return '<span class="none">—</span>';
+  if (r.skip) return '<span class="sk">пропуск</span>';
+  return `<span class="dot" style="background:${level(r.s, r.d)}"></span>${r.s}/${r.d}`;
+}
+
+function render(){
+  $('date').value = current;
+  $('date').max = today();
+  $('next').disabled = current >= today();
+  $('slots').innerHTML = SLOTS.map(([k, t]) => slotCard(k, t)).join('');
+
+  $('stats').innerHTML = [['7 дней', avg(7)], ['30 дней', avg(30)], ['Утро (всё время)', avgSlot('m')], ['Вечер (всё время)', avgSlot('e')]]
+    .map(([t, n]) => `<div class="stat"><div class="t">${t}</div><div class="n">${n}</div></div>`).join('');
+
+  const dates = Object.keys(data).sort();
+  let rows = '<tr><th>День</th><th>Утро</th><th>Вечер</th></tr>';
+  if (!dates.length) rows += '<tr><td colspan="3" style="color:var(--muted)">Пока записей нет</td></tr>';
+  else {
+    const first = dates[0] < addDays(today(), -89) ? addDays(today(), -89) : dates[0];
+    for (let d = today(); d >= first; d = addDays(d, -1)){
+      const v = data[d] || {};
+      rows += `<tr class="pick ${v.m && v.e ? '' : (!v.m && !v.e ? 'missing' : '')}" data-date="${d}">
+        <td class="d">${human(d)}</td><td>${cell(v.m)}</td><td>${cell(v.e)}</td></tr>`;
+    }
+  }
+  $('hist').innerHTML = rows;
+}
+
+/* ---------- события ---------- */
+$('slots').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const slot = b.dataset.slot;
+  switch (b.dataset.act){
+    case 'save':   submit(slot); break;
+    case 'skip':   setRecord(current, slot, {skip: true}); break;
+    case 'edit':   editing[slot] = true; render(); break;
+    case 'cancel': editing[slot] = false; errors = {}; render(); break;
+    case 'del':    removeRecord(current, slot); break;
+  }
+});
+function go(date){ current = date; editing = {}; errors = {}; render(); }
+$('date').addEventListener('change', e => { if (e.target.value) go(e.target.value > today() ? today() : e.target.value); else render(); });
+$('prev').onclick = () => go(addDays(current, -1));
+$('next').onclick = () => { if (current < today()) go(addDays(current, 1)); };
+$('hist').addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-date]'); if (!tr) return;
+  go(tr.dataset.date); scrollTo({top: 0, behavior: 'smooth'});
+});
+
+function download(name, text, type){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('csv').onclick = () => {
+  let out = '\ufeffдата;время;верхнее;нижнее;пульс;статус\n';
+  for (const date of Object.keys(data).sort())
+    for (const [k, t] of [['m','утро'], ['e','вечер']]){
+      const r = data[date][k]; if (!r) continue;
+      out += r.skip ? `${date};${t};;;;пропущено\n` : `${date};${t};${r.s};${r.d};${r.p ?? ''};измерено\n`;
+    }
+  download(`davlenie-${today()}.csv`, out, 'text/csv');
+};
+$('backup').onclick = () => download(`davlenie-backup-${today()}.json`, JSON.stringify(data, null, 1), 'application/json');
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const incoming = JSON.parse(await f.text());
+    if (typeof incoming !== 'object' || Array.isArray(incoming)) throw 0;
+    if (!confirm('Объединить с текущими данными? Записи за одинаковые даты будут заменены данными из файла.')) return;
+    for (const [date, v] of Object.entries(incoming)) if (/^\d{4}-\d{2}-\d{2}$/.test(date)) data[date] = {...data[date], ...v};
+    save(); render();
+  } catch { alert('Не удалось прочитать файл'); }
+};
+
+render();
+</script>
+</body>
+</html>
