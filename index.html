@@ -20,7 +20,9 @@
   body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     padding:max(16px,env(safe-area-inset-top)) 16px max(32px,env(safe-area-inset-bottom))}
   main{max-width:520px;margin:0 auto}
-  h1{font-size:22px;margin:4px 0 14px}
+  h1{font-size:22px;margin:0}
+  .titlebar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 14px}
+  #refresh{padding:7px 12px;font-size:14px}
   h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:26px 0 8px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
   .datebar{display:flex;gap:8px;align-items:center;margin-bottom:12px}
@@ -69,7 +71,10 @@
 </head>
 <body>
 <main>
-  <h1>🩺 Тиск</h1>
+  <div class="titlebar">
+    <h1>🩺 Тиск</h1>
+    <button id="refresh" type="button" title="Оновити програму та дані з GitHub">🔄 Оновити</button>
+  </div>
   <button id="sync" type="button"></button>
 
   <div class="datebar">
@@ -225,6 +230,14 @@ $('cfgBody').addEventListener('click', async e => {
   }
 });
 $('sync').onclick = () => cfg ? sync() : ($('cfg').open = true, $('cfg').scrollIntoView({behavior: 'smooth'}));
+// Кнопка «Оновити»: підтягує дані з GitHub, скидає кеш браузера для самої сторінки й перезавантажує її
+$('refresh').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = '⏳ Оновлення…';
+  try { await sync(); } catch {}
+  try { for (const k of await (self.caches ? caches.keys() : [])) await caches.delete(k); } catch {}
+  try { await fetch(location.pathname, {cache: 'reload'}); } catch {}
+  location.reload();
+};
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 
 function pad(n){ return String(n).padStart(2, '0'); }
