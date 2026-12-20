@@ -46,7 +46,15 @@
   .val small{font-size:14px;font-weight:500;color:var(--muted);margin-left:8px}
   .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:middle}
   .skipped{color:var(--skip);background:var(--skip-bg);border-radius:8px;padding:6px 10px;display:inline-block}
-  .row-actions{margin-top:8px}
+  .row-actions{margin:2px 0 0}
+  .rec{padding:8px 0 10px;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .rec .val{font-size:26px}
+  .tm{font-size:15px;font-weight:500;color:var(--muted);margin-right:10px;display:inline-block;min-width:3.2em}
+  td .tm{font-size:13px;min-width:0;margin-right:6px}
+  td .m{white-space:nowrap}
+  .form .slot-head{margin-bottom:6px}
+  .timef{display:block;font-size:12px;color:var(--muted);margin-bottom:10px}
+  .timef input{margin-top:4px;font-size:20px;text-align:center;padding:10px 4px}
   .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .stat .t{font-size:12px;color:var(--muted)} .stat .n{font-size:20px;font-weight:700}
   table{width:100%;border-collapse:collapse;font-size:15px}
@@ -103,16 +111,40 @@
 </main>
 
 <script>
-const KEY = 'pressure.v1';
-const SLOTS = [['m', '🌅 Ранок'], ['e', '🌙 Вечір']];
+// Формат даних: { "2026-12-20": { r: [ {id, t:"08:15", s, d, p?} | {id, skip:true} ] } }
+// Старий формат (ранок/вечір: {m:{…}, e:{…}}) перетворюється автоматично, нічого не губиться.
+const KEY = 'pressure.v2';
+const LEGACY_KEY = 'pressure.v1';       // старий ключ лишається в браузері як резервна копія
 const $ = id => document.getElementById(id);
 
-let data = JSON.parse(localStorage.getItem(KEY) || '{}');   // { "2026-12-20": { m: {s,d,p} | {skip:true}, e: ... } }
+/* ---------- київський час ---------- */
+const TZ = (() => { try { new Intl.DateTimeFormat('uk-UA', {timeZone: 'Europe/Kyiv'}); return 'Europe/Kyiv'; } catch { return 'Europe/Kiev'; } })();
+const kyivFmt = new Intl.DateTimeFormat('en-GB', {timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+function kyivNow(){
+  const p = {}; for (const x of kyivFmt.formatToParts(new Date())) p[x.type] = x.value;
+  return {date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}`};
+}
+function today(){ return kyivNow().date; }
+
+/* ---------- міграція старого формату ---------- */
+function migrateDay(day){
+  const r = Array.isArray(day?.r) ? day.r.slice() : [];
+  for (const k of ['m', 'e']) if (day?.[k] && !r.some(x => x.id === 'legacy-' + k)) r.push({id: 'legacy-' + k, part: k, ...day[k]});
+  return {r};
+}
+function migrateAll(obj){
+  const out = {};
+  for (const [date, day] of Object.entries(obj || {})){ const m = migrateDay(day); if (m.r.length) out[date] = m; }
+  return out;
+}
+
+let data = migrateAll(JSON.parse(localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY) || '{}'));
 let current = today();
-let editing = {};                                           // slot -> true, когда правим уже сохранённую запись
+let editingId = null;                   // id заміру, який зараз правимо
 let errors = {};
 
 const save = () => localStorage.setItem(KEY, JSON.stringify(data));
+save();
 
 /* ---------- синхронізація з GitHub ---------- */
 // Токен і назва репозиторію лежать лише в цьому браузері. Дані — у файлі data.json приватного репозиторію.
@@ -140,11 +172,13 @@ async function syncOnce(){
     if (r.status === 404) throw new Error('Репозиторій або файл data.json не знайдено');
     if (!r.ok) throw new Error('Помилка GitHub: ' + r.status);
     const j = await r.json();
-    let remote;
-    try { remote = JSON.parse(utf8decode(j.content) || '{}'); } catch { throw new Error('Файл data.json пошкоджено'); }
+    let parsed;
+    try { parsed = JSON.parse(utf8decode(j.content) || '{}'); } catch { throw new Error('Файл data.json пошкоджено'); }
+    const remote = migrateAll(parsed);
+    const migrated = JSON.stringify(remote) !== JSON.stringify(parsed);   // на GitHub ще старий формат — оновимо
     const batch = pending.slice();
     for (const op of batch) applyTo(remote, op);
-    if (batch.length){
+    if (batch.length || migrated){
       const w = await gh('PUT', {message: 'Оновлення записів', content: utf8encode(JSON.stringify(remote, null, 1) + '\n'), sha: j.sha});
       if (w.status === 409) continue;                       // файл встигли змінити з іншого пристрою — пробуємо ще раз
       if (!w.ok) throw new Error('Не вдалося зберегти: ' + w.status);
@@ -215,7 +249,7 @@ $('cfgBody').addEventListener('click', async e => {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token){ renderCfg('Введіть репозиторій і токен'); return; }
     cfg = {token, repo};
     // усе, що вже є на цьому пристрої, відправляємо на GitHub
-    pending = Object.entries(data).flatMap(([date, v]) => ['m','e'].filter(k => v[k]).map(k => ({t: 'set', date, slot: k, rec: v[k]})));
+    pending = Object.entries(data).flatMap(([date, v]) => v.r.map(rec => ({t: 'set', date, rec})));
     savePending();
     e.target.disabled = true;
     await sync();
@@ -242,7 +276,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sync
 
 function pad(n){ return String(n).padStart(2, '0'); }
 function fmt(dt){ return `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}`; }
-function today(){ return fmt(new Date()); }
 function addDays(s, n){ const [y,m,d] = s.split('-').map(Number); return fmt(new Date(y, m-1, d+n)); }
 function human(s){
   const [y,m,d] = s.split('-').map(Number);
@@ -254,87 +287,103 @@ function level(s, d){
   return 'var(--ok)';
 }
 
-/* ---------- запись ---------- */
+/* ---------- записи ---------- */
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const sortKey = x => x.t || (x.part === 'm' ? '06:00' : x.part === 'e' ? '20:00' : '99:99');
+const byTime = (a, b) => sortKey(a).localeCompare(sortKey(b));
+const label = x => x.t || (x.part === 'm' ? 'Ранок' : x.part === 'e' ? 'Вечір' : '');
+const partName = x => x.part === 'm' ? 'Ранок' : x.part === 'e' ? 'Вечір' : 'День';
+
+// Застосувати операцію до набору даних (локального або завантаженого з GitHub).
 function applyTo(obj, op){
-  if (op.t === 'set') (obj[op.date] ||= {})[op.slot] = op.rec;
-  else if (obj[op.date]){
-    delete obj[op.date][op.slot];
-    if (!obj[op.date].m && !obj[op.date].e) delete obj[op.date];
-  }
+  if (op.slot) op = op.t === 'set'                        // операції зі старої версії, що не встигли піти на GitHub
+    ? {t: 'set', date: op.date, rec: {id: 'legacy-' + op.slot, part: op.slot, ...op.rec}}
+    : {t: 'del', date: op.date, id: 'legacy-' + op.slot};
+  const day = obj[op.date] = migrateDay(obj[op.date]);
+  if (op.t === 'set'){
+    const i = day.r.findIndex(x => x.id === op.rec.id);
+    if (i < 0) day.r.push(op.rec); else day.r[i] = op.rec;
+  } else day.r = day.r.filter(x => x.id !== op.id);
+  if (!day.r.length) delete obj[op.date];
 }
 function doOp(op){
   applyTo(data, op); save();
   if (cfg){ pending.push(op); savePending(); sync(); }
 }
-function setRecord(date, slot, rec){
-  doOp({t: 'set', date, slot, rec});
-  editing[slot] = false; errors = {}; render();
-}
-function removeRecord(date, slot){
-  if (!confirm('Видалити запис?')) return;
-  doOp({t: 'del', date, slot});
+function removeRecord(id){
+  const x = data[current]?.r.find(q => q.id === id); if (!x) return;
+  if (!x.skip && !confirm('Видалити замір?')) return;
+  doOp({t: 'del', date: current, id});
+  if (editingId === id) editingId = null;
   render();
 }
-function submit(slot){
-  const s = +$(`s-${slot}`).value, d = +$(`d-${slot}`).value, pv = $(`p-${slot}`).value;
+function submit(){
+  const tEl = $('f-t');
+  const t = tEl.dataset.auto ? kyivNow().time : tEl.value;      // поки час не чіпали руками — беремо київський час у момент збереження
+  const s = +$('f-s').value, d = +$('f-d').value, pv = $('f-p').value;
   const p = pv === '' ? null : +pv;
   let msg = '';
-  if (!s || !d) msg = 'Введіть верхній і нижній тиск';
+  if (!t) msg = 'Вкажіть час заміру';
+  else if (!s || !d) msg = 'Введіть верхній і нижній тиск';
   else if (s < 60 || s > 260 || d < 30 || d > 160) msg = 'Перевірте значення — вони виглядають неправдоподібно';
   else if (s <= d) msg = 'Верхній має бути більшим за нижній';
   else if (p !== null && (p < 25 || p > 250)) msg = 'Перевірте пульс';
-  if (msg){ errors[slot] = msg; $(`s-${slot}`).closest('.card').querySelector('.err').textContent = msg; return; }
-  setRecord(current, slot, p === null ? {s, d} : {s, d, p});
+  if (msg){ errors.form = msg; $('f-s').closest('.card').querySelector('.err').textContent = msg; return; }
+  if (!editingId) for (const x of data[current]?.r || []) if (x.skip && !x.part) doOp({t: 'del', date: current, id: x.id});   // день більше не «пропущений»
+  doOp({t: 'set', date: current, rec: {id: editingId || newId(), t, s, d, ...(p !== null && {p})}});
+  editingId = null; errors = {}; render();
 }
 
-/* ---------- отрисовка ---------- */
-function slotCard(slot, title){
-  const rec = data[current]?.[slot];
-  let body;
-  if (rec && !editing[slot]){
-    body = rec.skip
-      ? `<span class="skipped">Пропущено</span>`
-      : `<div class="val"><span class="dot" style="background:${level(rec.s, rec.d)}"></span>${rec.s}/${rec.d}${rec.p ? `<small>пульс ${rec.p}</small>` : ''}</div>`;
-    body += `<div class="row-actions">
-      <button class="link" data-act="edit" data-slot="${slot}">Змінити</button>
-      <button class="link" data-act="del" data-slot="${slot}">Видалити</button></div>`;
-  } else {
-    const v = rec && !rec.skip ? rec : {};
-    body = `<div class="fields">
-        <label>Верхній<input id="s-${slot}" type="number" inputmode="numeric" placeholder="120" value="${v.s ?? ''}"></label>
-        <label>Нижній<input id="d-${slot}" type="number" inputmode="numeric" placeholder="80" value="${v.d ?? ''}"></label>
-        <label>Пульс<input id="p-${slot}" type="number" inputmode="numeric" placeholder="—" value="${v.p ?? ''}"></label>
+/* ---------- відображення ---------- */
+function dayCard(){
+  const day = (data[current]?.r || []).slice().sort(byTime);
+  const editRec = editingId && day.find(x => x.id === editingId);
+  if (editingId && !editRec) editingId = null;
+  const hasMeas = day.some(x => !x.skip), daySkipped = day.some(x => x.skip && !x.part);
+  const list = day.filter(x => x.id !== editingId).map(x => x.skip
+    ? `<div class="rec"><span class="skipped">${partName(x)} — пропущено</span>
+        <button class="link" data-act="del" data-id="${x.id}">Прибрати</button></div>`
+    : `<div class="rec"><div class="val"><span class="tm">${label(x)}</span><span class="dot" style="background:${level(x.s, x.d)}"></span>${x.s}/${x.d}${x.p ? `<small>пульс ${x.p}</small>` : ''}</div>
+        <div class="row-actions"><button class="link" data-act="edit" data-id="${x.id}">Змінити</button>
+        <button class="link" data-act="del" data-id="${x.id}">Видалити</button></div></div>`).join('');
+  const v = editRec || {};
+  const auto = !editRec && current === today();
+  const timeVal = editRec ? (editRec.t || '') : auto ? kyivNow().time : '';
+  const form = `<div class="form">
+      <div class="slot-head"><span>${editRec ? '✏️ Змінити замір' : '➕ Новий замір'}</span></div>
+      <label class="timef">Час (Київ)<input id="f-t" type="time" value="${timeVal}"${auto ? ' data-auto="1"' : ''}></label>
+      <div class="fields">
+        <label>Верхній<input id="f-s" type="number" inputmode="numeric" placeholder="120" value="${v.s ?? ''}"></label>
+        <label>Нижній<input id="f-d" type="number" inputmode="numeric" placeholder="80" value="${v.d ?? ''}"></label>
+        <label>Пульс<input id="f-p" type="number" inputmode="numeric" placeholder="—" value="${v.p ?? ''}"></label>
       </div>
-      <div class="err">${errors[slot] || ''}</div>
+      <div class="err">${errors.form || ''}</div>
       <div class="actions">
-        <button class="primary" data-act="save" data-slot="${slot}">Зберегти</button>
-        <button class="skip" data-act="skip" data-slot="${slot}">Пропустити</button>
-        ${editing[slot] ? `<button data-act="cancel" data-slot="${slot}">Скасувати</button>` : ''}
-      </div>`;
-  }
-  return `<div class="card"><div class="slot-head"><span>${title}</span><span style="color:var(--muted);font-weight:400">${human(current)}</span></div>${body}</div>`;
+        <button class="primary" data-act="save">Зберегти</button>
+        ${editRec ? '<button data-act="cancel">Скасувати</button>' : (!hasMeas && !daySkipped ? '<button class="skip" data-act="skip">Пропустити день</button>' : '')}
+      </div></div>`;
+  const count = day.filter(x => !x.skip).length;
+  return `<div class="card"><div class="slot-head"><span>${human(current)}</span>
+      <span style="color:var(--muted);font-weight:400">${count ? `замірів: ${count}` : ''}</span></div>
+    ${list || '<div class="hint" style="margin:0 0 12px">Замірів за цей день ще немає</div>'}${form}</div>`;
 }
 
-function avg(days){
-  const from = addDays(today(), -(days - 1));
+function measures(from, to){
   const r = [];
-  for (const [date, v] of Object.entries(data)) if (date >= from)
-    for (const k of ['m','e']) if (v[k] && !v[k].skip) r.push(v[k]);
-  if (!r.length) return '—';
-  const m = key => Math.round(r.reduce((a, x) => a + x[key], 0) / r.length);
-  return `${m('s')}/${m('d')}`;
+  for (const [date, v] of Object.entries(data)) if (date >= from && date <= to) for (const x of v.r) if (!x.skip) r.push(x);
+  return r;
 }
-function avgSlot(slot){
-  const r = Object.values(data).map(v => v[slot]).filter(x => x && !x.skip);
+function avgOf(r){
   if (!r.length) return '—';
   const m = key => Math.round(r.reduce((a, x) => a + x[key], 0) / r.length);
   return `${m('s')}/${m('d')}`;
 }
 
-function cell(r){
-  if (!r) return '<span class="none">—</span>';
-  if (r.skip) return '<span class="sk">пропуск</span>';
-  return `<span class="dot" style="background:${level(r.s, r.d)}"></span>${r.s}/${r.d}`;
+function dayCell(v){
+  if (!v) return '<span class="none">—</span>';
+  return [...v.r].sort(byTime).map(x => x.skip
+    ? `<div class="sk">${x.part ? partName(x).toLowerCase() + ': ' : ''}пропуск</div>`
+    : `<div class="m"><span class="tm">${label(x)}</span><span class="dot" style="background:${level(x.s, x.d)}"></span>${x.s}/${x.d}</div>`).join('');
 }
 
 function render(soft){
@@ -342,25 +391,25 @@ function render(soft){
   $('date').max = today();
   $('next').disabled = current >= today();
   const typing = soft && document.activeElement && $('slots').contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
-  if (!typing) $('slots').innerHTML = SLOTS.map(([k, t]) => slotCard(k, t)).join('');
+  if (!typing) $('slots').innerHTML = dayCard();
 
-  $('stats').innerHTML = [['7 днів', avg(7)], ['30 днів', avg(30)], ['Ранок (весь час)', avgSlot('m')], ['Вечір (весь час)', avgSlot('e')]]
-    .map(([t, n]) => `<div class="stat"><div class="t">${t}</div><div class="n">${n}</div></div>`).join('');
+  const t = today();
+  $('stats').innerHTML = [['7 днів', avgOf(measures(addDays(t, -6), t))], ['30 днів', avgOf(measures(addDays(t, -29), t))],
+                          ['Сьогодні', avgOf(measures(t, t))], ['Усього замірів', String(measures('0000', '9999').length)]]
+    .map(([k, n]) => `<div class="stat"><div class="t">${k}</div><div class="n">${n}</div></div>`).join('');
 
-  $('hist').innerHTML = histRows(addDays(today(), -6), today());
+  $('hist').innerHTML = histRows(addDays(t, -6), t);
   renderMonths();
 }
 
 // Рядки таблиці за період від `from` до `to` (новіші зверху). Дні до першого запису не показуємо.
 function histRows(from, to){
   const dates = Object.keys(data).sort();
-  let rows = '<tr><th>День</th><th>Ранок</th><th>Вечір</th></tr>';
-  if (!dates.length) return rows + '<tr><td colspan="3" style="color:var(--muted)">Поки записів немає</td></tr>';
+  let rows = '<tr><th>День</th><th>Заміри</th></tr>';
+  if (!dates.length) return rows + '<tr><td colspan="2" style="color:var(--muted)">Поки записів немає</td></tr>';
   if (from < dates[0]) from = dates[0];
   for (let d = to; d >= from; d = addDays(d, -1)){
-    const v = data[d] || {};
-    rows += `<tr class="pick ${!v.m && !v.e ? 'missing' : ''}" data-date="${d}">
-      <td class="d">${human(d)}</td><td>${cell(v.m)}</td><td>${cell(v.e)}</td></tr>`;
+    rows += `<tr class="pick ${data[d] ? '' : 'missing'}" data-date="${d}"><td class="d">${human(d)}</td><td>${dayCell(data[d])}</td></tr>`;
   }
   return rows;
 }
@@ -381,7 +430,7 @@ function renderMonths(){
     const r = [];
     let skipped = 0;
     for (const [date, v] of Object.entries(data)) if (date >= from && date <= to)
-      for (const k of ['m','e']) if (v[k]) v[k].skip ? skipped++ : r.push(v[k]);
+      for (const x of v.r) x.skip ? skipped++ : r.push(x);
     const a = key => Math.round(r.reduce((t, x) => t + x[key], 0) / r.length);
     let name = new Date(y, m - 1, 1).toLocaleDateString('uk-UA', {month: 'long', year: 'numeric'}).replace(/ р\.$/, '');
     name = name[0].toUpperCase() + name.slice(1);
@@ -395,16 +444,18 @@ function renderMonths(){
 /* ---------- события ---------- */
 $('slots').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  const slot = b.dataset.slot;
   switch (b.dataset.act){
-    case 'save':   submit(slot); break;
-    case 'skip':   setRecord(current, slot, {skip: true}); break;
-    case 'edit':   editing[slot] = true; render(); break;
-    case 'cancel': editing[slot] = false; errors = {}; render(); break;
-    case 'del':    removeRecord(current, slot); break;
+    case 'save':   submit(); break;
+    case 'skip':   doOp({t: 'set', date: current, rec: {id: newId(), skip: true}}); errors = {}; render(); break;
+    case 'edit':   editingId = b.dataset.id; errors = {}; render(); break;
+    case 'cancel': editingId = null; errors = {}; render(); break;
+    case 'del':    removeRecord(b.dataset.id); break;
   }
 });
-function go(date){ current = date; editing = {}; errors = {}; render(); }
+$('slots').addEventListener('input', e => { if (e.target.id === 'f-t') delete e.target.dataset.auto; });
+// поки час не змінювали вручну, поле показує актуальний київський час
+setInterval(() => { const el = $('f-t'); if (el && el.dataset.auto && document.activeElement !== el) el.value = kyivNow().time; }, 15000);
+function go(date){ current = date; editingId = null; errors = {}; render(); }
 $('date').addEventListener('change', e => { if (e.target.value) go(e.target.value > today() ? today() : e.target.value); else render(); });
 $('prev').onclick = () => go(addDays(current, -1));
 $('next').onclick = () => { if (current < today()) go(addDays(current, 1)); };
